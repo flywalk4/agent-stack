@@ -34,7 +34,7 @@ test('Qwen target routes every configured model through bili and headroom', () =
       qwen.apply();
     `;
     execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       stdio: 'pipe',
     });
 
@@ -83,7 +83,7 @@ test('Qwen custom providers get a dedicated headroom upstream', () => {
       console.log(qwen.ok());
     `;
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       encoding: 'utf8',
     }).trim().split('\n');
 

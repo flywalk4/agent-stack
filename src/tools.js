@@ -85,6 +85,23 @@ function looksExecutable(file) {
   }
 }
 
+// The Claude hook is a bare `rtk hook claude`, so on Windows our bin dir has to be
+// on the user PATH. Read and write the raw registry value: going through
+// [Environment] would expand %VARS% in the user's other entries for good.
+function addRtkToUserPath() {
+  must(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+$ErrorActionPreference = 'Stop'
+$bin = '${RTK_BIN_DIR.replaceAll("'", "''")}'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$raw = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$entries = @($raw -split ';' | Where-Object { $_ })
+if (($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\\') }) -notcontains $bin) {
+  $key.SetValue('Path', (($entries + $bin) -join ';'), 'ExpandString')
+  # Clearing an unset variable broadcasts the change to running programs.
+  [Environment]::SetEnvironmentVariable('AGENT_STACK_PATH_REFRESH', $null, 'User')
+}`], { shell: false }), 'adding rtk to the user PATH');
+}
+
 async function installRtkFromRelease() {
   const response = await fetch('https://api.github.com/repos/rtk-ai/rtk/releases/latest', {
     signal: AbortSignal.timeout(30_000),
@@ -95,6 +112,7 @@ async function installRtkFromRelease() {
   if (!version) throw new Error('rtk release has no version');
   const useBinary = () => {
     process.env.PATH = `${RTK_BIN_DIR}${path.delimiter}${process.env.PATH}`;
+    if (isWin) addRtkToUserPath();
   };
   const current = run(RTK_BIN, ['--version'], { shell: false });
   if (current.status === 0 && current.stdout.trim().split(/\s+/)[1] === version) {
@@ -157,11 +175,14 @@ export const TOOLS = {
     install: () => {
       // `headroom proxy` lives in the `proxy` extra — installing the bare package
       // leaves the service crash-looping on "No module named 'fastapi'".
-      must(run('uv', ['tool', 'install', '--upgrade', 'headroom-ai[proxy]']), 'uv tool install headroom-ai[proxy]');
+      // Pinned Python: uv otherwise takes the newest one, and headroom's native
+      // dependencies have no wheels for 3.15 yet (source builds need a compiler).
+      must(run('uv', ['tool', 'install', '--python', '3.13', '--upgrade', 'headroom-ai[proxy]']), 'uv tool install headroom-ai[proxy]');
       const py = resolveRuntime().headroomPython;
       if (!py) throw new Error('headroom Python executable not found in the uv tool environment');
       // Ask headroom itself: its own guard knows which modules the proxy needs.
-      const probe = run(py, ['-c', 'from headroom.cli.proxy import ensure_proxy_dependencies; ensure_proxy_dependencies()']);
+      // No shell: cmd.exe would split the unquoted -c script at its spaces.
+      const probe = run(py, ['-c', 'from headroom.cli.proxy import ensure_proxy_dependencies; ensure_proxy_dependencies()'], { shell: false });
       if (probe.status !== 0) {
         throw new Error(`headroom proxy extras are missing (${(probe.stderr || probe.stdout || '').trim().slice(-300)})`);
       }

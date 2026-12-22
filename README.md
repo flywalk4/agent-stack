@@ -191,7 +191,10 @@ files as shipped and keeps the adapter for older Caveman installs.
   Run as root without a user manager, the installer writes system-wide units to
   `/etc/systemd/system/`; `uninstall` removes whichever scope it finds.
 - **Windows** — Task Scheduler tasks `agent-stack-*`, started at logon, hidden window,
-  auto-restart. Logs in `%USERPROFILE%\.agent-stack\logs`.
+  auto-restart. Logs in `%USERPROFILE%\.agent-stack\logs`. Each task runs a
+  generated launcher from `%USERPROFILE%\.agent-stack\services`. rtk's folder is added to
+  the user `PATH`, so restart open terminals and apps after the first install; until then
+  the agent's `rtk` hook fails with "command not found".
 
 Hand-made `bili` / `headroom` services that would fight for the ports are detected and
 renamed to `*.disabled-by-agent-stack` during install.

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isMac, isWin, isLinux, home, LOG_DIR, JOB_PATH, run, out, which } from './platform.js';
+import { isMac, isWin, isLinux, home, STATE_DIR, LOG_DIR, JOB_PATH, run, out, which } from './platform.js';
 import { PORTS, SERVICES } from './topology.js';
 import { qwenHeadroomUpstream } from './targets/qwen.js';
 
@@ -107,17 +107,33 @@ function macRemove(name) {
 const psq = (s) => `'${s.replace(/'/g, "''")}'`;
 const cmdq = (s) => (/[\s"&|<>^]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
+// conhost re-splits a quoted command line, so `"C:\Program Files\nodejs\node.exe" …`
+// passed inline never starts. The command lives in a .cmd file instead. The file
+// is UTF-8 (hence chcp: home may be non-ASCII) and batch files expand `%`.
+export function winLauncher(argv, log, env = {}) {
+  const pct = (s) => s.replace(/%/g, '%%');
+  return [
+    '@echo off',
+    'chcp 65001 >nul',
+    ...Object.entries(env).map(([k, v]) => `set "${k}=${pct(String(v))}"`),
+    `${argv.map((a) => pct(cmdq(a))).join(' ')} >> ${pct(cmdq(log))} 2>&1`,
+    '',
+  ].join('\r\n');
+}
+
+// conhost --headless keeps the console window hidden (Win10 1809+).
+export const winTaskArgs = (launcher) => `--headless cmd.exe /d /c ${cmdq(launcher)}`;
+
 function winInstall(name, argv) {
   const task = `agent-stack-${name}`;
   const log = path.join(LOG_DIR, `${name}.log`);
+  const launcher = path.join(STATE_DIR, 'services', `${name}.cmd`);
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
   // Per-service environment (see SERVICES[*].env in topology.js).
-  const envCmd = Object.entries(SERVICES[name]?.env ?? {})
-    .map(([k, v]) => `set "${k}=${v}" && `).join('');
-  // conhost --headless keeps the console window hidden (Win10 1809+).
-  const inner = `${envCmd}${argv.map(cmdq).join(' ')} >> ${cmdq(log)} 2>&1`;
+  fs.writeFileSync(launcher, winLauncher(argv, log, SERVICES[name]?.env));
   const script = `
 $ErrorActionPreference = 'Stop'
-$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psq(`--headless cmd.exe /d /c "${inner}"`)}
+$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psq(winTaskArgs(launcher))}
 $t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName ${psq(task)} -Action $a -Trigger $t -Settings $s -Force | Out-Null
@@ -132,6 +148,7 @@ function winRemove(name) {
   run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     `Stop-ScheduledTask -TaskName ${psq(task)} -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName ${psq(task)} -Confirm:$false -ErrorAction SilentlyContinue`,
   ], { shell: false });
+  fs.rmSync(path.join(STATE_DIR, 'services', `${name}.cmd`), { force: true });
 }
 
 // ---------- Linux: systemd user units ----------
